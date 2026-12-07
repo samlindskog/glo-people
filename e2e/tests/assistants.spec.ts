@@ -24,7 +24,7 @@ test('writer starts an enrichment run for one person; reader can only watch', as
 
   const detail = page.getByTestId('run-detail')
   const items = detail.getByTestId('run-items')
-  await expect(items).toContainText(/FIRECRAWL_API_KEY is not set|could not resolve this profile|no data provider/, { timeout: 60_000 })
+  await expect(items).toContainText(/FIRECRAWL_API_KEY\) is set on the server|FIRECRAWL_API_KEY is not set|could not resolve this profile|no data provider/, { timeout: 60_000 })
   await expect(items.locator('tbody tr').first()).toContainText(/done|failed/)
   await expect(page.getByTestId('runs-table')).toContainText('1/1')
 
