@@ -12,6 +12,7 @@ from pydantic_ai import Agent, RunContext
 from pydantic_ai.messages import RetryPromptPart, ToolCallPart
 from pydantic_ai.usage import UsageLimits
 
+from app import outages
 from app.config import get_settings
 from app.integrations.firecrawl import AsyncFirecrawl, BudgetExceeded, FirecrawlError
 from app.properties import Property
@@ -91,7 +92,20 @@ async def run_agent(agent: Agent, prompt: str, deps: Any = None,
     """Run an agent with the configured model (or its deterministic fake under FAKE_AGENTS) and
     this app's usage limits; returns `.output`. With `on_event`, the run is iterated node by
     node and its tool calls, rejected answers and completion are reported as `agent` events
-    (the non-streaming path, so FunctionModel fakes work unchanged)."""
+    (the non-streaming path, so FunctionModel fakes work unchanged). A provider failure (out of
+    credits, a rejected key, an outage) is noted in `app.outages` on its way up; a completed
+    run clears the note."""
+    try:
+        output = await _run_agent(agent, prompt, deps, request_limit, on_event)
+    except Exception as e:
+        outages.note(e)
+        raise
+    outages.recovered("openai")
+    return output
+
+
+async def _run_agent(agent: Agent, prompt: str, deps: Any, request_limit: int,
+                     on_event: Emit | None) -> Any:
     if get_settings().fake_agents:
         from app.agents import fakes
         model: Any = fakes.model_for(agent)

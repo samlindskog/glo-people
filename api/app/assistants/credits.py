@@ -5,6 +5,7 @@ import logging
 import time
 from typing import Any
 
+from app import outages
 from app.assistants import runner
 from app.config import get_settings
 from app.integrations.firecrawl import AsyncFirecrawl, FirecrawlError, NotConfigured
@@ -28,6 +29,7 @@ async def summary() -> dict[str, Any] | None:
         try:
             _cache["value"] = await client.credit_usage()
             _cache["error"] = None
+            outages.recovered("firecrawl")
         except (NotConfigured, FirecrawlError) as e:
             _cache["error"] = str(e)
             log.warning("could not read the Firecrawl balance: %s", e)

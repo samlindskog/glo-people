@@ -13,7 +13,7 @@ from pydantic import Field
 from pydantic_ai.exceptions import AgentRunError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app import agent_log, auth, boards, fields, importer, ops, properties
+from app import agent_log, auth, boards, fields, importer, ops, outages, properties
 from app import people as people_svc
 from app.assistants import REGISTRY, credits, merge, runner
 from app.assistants.ask import ask
@@ -90,6 +90,11 @@ Details
   (FullEnrich, 5 credits a match, is the default; People Data Labs bills 60 and is only for
   when asked by name). Large CSV files are uploaded on the web page or with the CLI; an upload's
   run id feeds start_assistant(key, from_run=<id>) for the follow-up over exactly those people.
+- Outages: an answer saying OpenAI or Firecrawl is out of credits, rejected the key or is not
+  configured is final for now — give the person the message as it is (it says what to do) and
+  do not retry; a run hit by it pauses (pause_reason "openai credits", "account credits"…) and
+  resume_run continues it once fixed; get_credits.services shows the last such failure per
+  service. "Rate-limited" or "not answering" is transient: try once more after a minute.
 - Boards (glojobs.app): a board is one person's private page, reachable only by its UUID link,
   listing open roles, people or both from a shared catalogue; call boards_guide once before
   touching them.
@@ -98,9 +103,20 @@ key (kind "mcp") with that name in its reference."""
 
 
 class GloMCP(MCPServer):
-    """Hides write tools from keys whose owner lacks people:write, and records every tool call in
+    """Hides write tools from keys whose owner lacks people:write, records every tool call in
     the agent ledger (`app.agent_log`): who, which tool, the shape of the arguments, the outcome
-    the agent saw, how long it took."""
+    the agent saw, how long it took — and answers a provider outage (OpenAI or Firecrawl out of
+    credits, a rejected key, down) in plain words with what to do, whichever tool hit it."""
+
+    async def call_tool(self, *args, **kwargs):
+        try:
+            return await super().call_tool(*args, **kwargs)
+        except Exception as e:
+            # the outage itself, or a ToolError a tool raised from it
+            outage = outages.note(e) or (outages.note(e.__cause__) if e.__cause__ else None)
+            if outage is None:
+                raise
+            raise ToolError(outage.message) from e
 
     async def _handle_list_tools(self, ctx, params):
         ops.note(method="tools/list")
@@ -766,9 +782,14 @@ async def get_credits(ctx: Context) -> dict:
     (`credits_used`, `progress.credits_per_done`; typically 2–7 per person). Enrichment spends
     credits (FullEnrich 5 per match, a site read 1, GitHub 5; People Data Labs 60, only when
     asked for by name); nothing else does. `prices` lists every data provider with its listed
-    price per match and the last bill seen. `credits` is null when no provider key is set."""
+    price per match and the last bill seen. `credits` is null when no provider key is set.
+    `services` is the health of what the agents depend on: per service (openai — every agent
+    and the semantic search —, firecrawl — enrichment) the last failure seen since it last
+    answered (kind: credits | auth | not_configured | rate_limit | unavailable, the message to
+    give the person, `needs_person` when only they can fix it), or null when it is fine."""
     await _principal(ctx, "people:read")
-    return {"credits": await credits.summary(), "prices": enrich_budget.provider_prices()}
+    return {"credits": await credits.summary(), "prices": enrich_budget.provider_prices(),
+            "services": outages.status()}
 
 
 @mcp.tool()

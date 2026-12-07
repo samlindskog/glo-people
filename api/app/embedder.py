@@ -11,6 +11,7 @@ import math
 import re
 from collections.abc import Sequence
 
+from app import outages
 from app.config import get_settings
 
 log = logging.getLogger(__name__)
@@ -94,6 +95,13 @@ async def embed_texts(texts: Sequence[str]) -> list[list[float]]:
     vectors: dict[str, list[float]] = {}
     for start in range(0, len(unique), BATCH):
         chunk = unique[start:start + BATCH]
-        for text, vec in zip(chunk, await embedder().embed(chunk), strict=True):
+        try:
+            embedded = await embedder().embed(chunk)
+        except Exception as e:
+            outages.note(e)              # out of credits, a rejected key: said in plain words upstream
+            raise
+        for text, vec in zip(chunk, embedded, strict=True):
             vectors[text] = vec
+    if unique:
+        outages.recovered("openai")
     return [vectors[t] for t in cut]

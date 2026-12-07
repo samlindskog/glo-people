@@ -33,7 +33,7 @@ import logfire
 from opentelemetry import context as otel_context
 from sqlalchemy import Integer, delete, func, or_, select, update
 
-from app import activity, agent_log, db, hub
+from app import activity, agent_log, db, hub, outages
 from app import people as people_svc
 from app.agents import common as agent_common
 from app.assistants.base import REGISTRY, AssistantSpec, ItemSpec, PauseRun
@@ -554,6 +554,8 @@ class _Scheduler:
                                                 get_settings().item_timeout_s or None)
                 result = {**result, "credits": credits(),
                           "calls": getattr(deps.budget, "calls", None), "tokens": usage or None}
+                if credits():
+                    outages.recovered("firecrawl")
                 span.set_attribute("credits", credits())
                 if dropped:
                     self.emit(run_id, "note", f"{dropped} more events not kept", item_id)
@@ -563,21 +565,33 @@ class _Scheduler:
             st.cancelled.append(item_id)
             raise
         except (PauseRun, CreditsExhausted) as e:
+            outages.note(e)
             reason = e.reason if isinstance(e, PauseRun) else "account credits"
             await self._requeue(run_id, [item_id], credits=credits())
             self.emit(run_id, "note", f"{item.get('label') or item_id}: {e}; back in the queue",
                       item_id)
-            await self._pause(st, reason, cascade=reason == "account credits")
+            await self._pause(st, reason, cascade="credit runs" if reason == "account credits" else None)
         except TimeoutError:
             limit = get_settings().item_timeout_s
             log.error("assistant %s item %s timed out after %s s", st.spec.key, item_id, limit)
             await self._mark(st, item, "failed", result=partial(), credits=credits(),
                              error=f"timed out after {limit} s", trace_id=trace_id)
         except Exception as e:
+            outage = outages.note(e)
+            if outage is not None and outage.pauses_run:
+                # out of credits or a rejected key: the item waits with the run (every run of
+                # this process: the agents are behind each one) instead of failing one by one
+                log.error("assistant %s item %s: %s", st.spec.key, item_id, outage.detail)
+                await self._requeue(run_id, [item_id], credits=credits())
+                self.emit(run_id, "note", f"{item.get('label') or item_id}: {outage.message}",
+                          item_id)
+                await self._pause(st, outage.reason,
+                                  cascade="all" if outage.service == "openai" else "credit runs")
+                return
             log.exception("assistant %s item %s failed", st.spec.key, item_id)
-            await self._mark(st, item, "failed", result=partial(),
-                             error=f"{type(e).__name__}: {e}"[:500], credits=credits(),
-                             trace_id=trace_id)
+            error = outage.message if outage is not None else f"{type(e).__name__}: {e}"[:500]
+            await self._mark(st, item, "failed", result=partial(), error=error,
+                             credits=credits(), trace_id=trace_id)
         finally:
             st.inflight.pop(item_id, None)
             st.deps.pop(item_id, None)
@@ -648,7 +662,9 @@ class _Scheduler:
             await self.events_q.join()          # a live follower sees every event before the end
         await self._publish_run(run_id)
 
-    async def _pause(self, st: _RunState, reason: str, cascade: bool = False) -> None:
+    async def _pause(self, st: _RunState, reason: str, cascade: str | None = None) -> None:
+        """Pause a run; `cascade` pauses the other running runs too: "credit runs" those that
+        spend Firecrawl credits (the account is empty), "all" every one (the model is gone)."""
         if st.run["status"] not in ("running", "pausing"):
             return
         st.pausing = True
@@ -658,7 +674,8 @@ class _Scheduler:
                                   {"assistant": st.spec.key, "reason": reason})
         if cascade:
             for other in list(self.runs.values()):
-                if other is not st and other.per_item_cap and other.run["status"] == "running":
+                if other is not st and other.run["status"] == "running" \
+                        and (cascade == "all" or other.per_item_cap):
                     await self._pause(other, reason)
         if not st.inflight:
             await self._settle(st)
@@ -924,8 +941,16 @@ async def run_one(spec: AssistantSpec, principal: Principal | None, items: list[
     except TimeoutError:
         pass
     item = (await get_items(run["id"]))[0]
-    return {**(item.get("result") or {}), "run_id": run["id"], "item_id": item["id"],
-            "status": item["status"], "error": item.get("error"), "credits": item.get("credits")}
+    out = {**(item.get("result") or {}), "run_id": run["id"], "item_id": item["id"],
+           "status": item["status"], "error": item.get("error"), "credits": item.get("credits")}
+    run = await get_run(run["id"]) or run
+    if run.get("status") in ("pausing", "paused") and item["status"] == "queued":
+        # the item never got to finish: the run paused under it (credits, a key); say why
+        outage = next((o for o in outages.status().values()
+                       if o and o["service"] in str(run.get("pause_reason"))), None)
+        out.update(status="paused", pause_reason=run.get("pause_reason"),
+                   error=outage["message"] if outage else f"run paused: {run.get('pause_reason')}")
+    return out
 
 
 async def wait(run_id: int, timeout: float = 120) -> dict:

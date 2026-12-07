@@ -11,7 +11,7 @@ LEVELS: dict[str, int] = {
     # 0 — rules and adapters
     **dict.fromkeys(["fields", "names", "history", "normalize", "property_specs", "embedder", "urls",
                      "config", "db", "mongo", "auth", "permissions", "activity", "agent_log", "observability",
-                     "integrations", "hub", "safe_html"], 0),
+                     "integrations", "hub", "safe_html", "outages"], 0),
     # 1 — stores
     **dict.fromkeys(["properties", "people", "embeddings", "importer", "boards", "ops"], 1),
     # 2 — tools and the agent plumbing they share
