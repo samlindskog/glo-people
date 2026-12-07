@@ -59,7 +59,7 @@ jobs:
         with: {name: playwright-report, path: e2e/playwright-report, retention-days: 7}
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [lint, test]
     runs-on: ubuntu-latest
     environment: production
