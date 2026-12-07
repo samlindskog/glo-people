@@ -20,6 +20,9 @@ services:
       - ./data:/data:ro
     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/app --timeout-graceful-shutdown 6"]
     ports: ["127.0.0.1:8000:8000"]
+    # the dev container also runs pytest (CI, make test-api) beside uvicorn with --reload: the
+    # suite peaks just under prod's 300m and was OOM-killed (exit 137) in CI at that limit
+    mem_limit: 512m
 
   web:
     image: node:22-alpine
