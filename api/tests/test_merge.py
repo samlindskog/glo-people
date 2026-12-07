@@ -286,6 +286,20 @@ async def test_mcp_merge_person(client_factory, writer):
     assert not err and res["status"] == "skipped"
     assert await db().people.count_documents({}) == 1
 
+    # keys spelled like headers or their aliases are the properties they mean, written at once
+    err, res = await call(c, key, "merge_person", {
+        "record": {"person_id": ada, "Phone": "+1 555 0100", "LinkedIn URL": "linkedin.com/in/ada"},
+        "options": {"agent": False, "review": False}})
+    assert not err, res
+    assert res["written"] == ["linkedin", "phone_number"] and res["plan"]["unknown"] == []
+
+
+def test_record_keys_are_aliased_like_headers():
+    from app import importer
+    assert importer.alias_record({"person_id": "p", "Phone": "1", "title": "CEO", "bio": "b",
+                                  "phone_number": "2"}) == \
+        {"person_id": "p", "phone_number": "1", "role": "CEO", "bio": "b"}
+
 
 async def test_upload_is_logged_and_needs_people_write(writer, reader):
     res = await import_people(writer, "Name,Email\nAda Okafor,ada@x.io\n", "p.csv", "member")

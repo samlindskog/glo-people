@@ -100,6 +100,23 @@ def _coerce(value: str, kind: str) -> Any:
 SKIP = "skip"
 
 
+def record_key(key: str) -> str:
+    """The property key a record's key means: a header spelling (`Phone`, `LinkedIn URL`) or an
+    alias (`phone`, `title`) becomes the key (`phone_number`, `linkedin`, `role`); a key is kept."""
+    slug = fields.slugify(str(key))
+    return fields.HEADER_ALIASES.get(slug) or slug
+
+
+def alias_record(record: dict[str, Any]) -> dict[str, Any]:
+    """A record (property → value) with its keys resolved by `record_key`; `person_id` stays."""
+    out: dict[str, Any] = {}
+    for key, value in record.items():
+        target = key if key == "person_id" else record_key(key)
+        if target and target not in out:
+            out[target] = value
+    return out
+
+
 def header_map(headers: list[str], columns: dict[str, str] | None = None) -> list[dict]:
     """Map CSV headers to property keys: the caller's `columns` (header or its slug → key, "id"
     for the file's identifier, "skip" to ignore the column), else `fields.HEADER_ALIASES`, else
@@ -371,6 +388,27 @@ async def match_with_person(values: dict[str, Any]) -> dict[str, Any]:
     if match.decision == "matched" and match.person_id:
         out["person"] = await people.get(match.person_id, include_history=False)
     return out
+
+
+MAX_FIND = 50
+
+
+async def match_many(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """One match decision per record (as `match_with_person`), in order, under `matches`; `people`
+    is the matched records keyed by id (one copy each). Keys are aliased as in a merge."""
+    matches = []
+    people_: dict[str, dict] = {}
+    for n, rec in enumerate(records, start=1):
+        values = {k: v for k, v in alias_record(rec).items() if v not in (None, "", [])}
+        if not {"name", *IDENTITY_KEYS} & set(values):
+            raise ValueError(f"record {n} needs a name or an identifier (email, phone, linkedin, "
+                             f"github)")
+        match = await match_record(values)
+        out = match.public()
+        if match.decision == "matched" and match.person_id and match.person_id not in people_:
+            people_[match.person_id] = await people.get(match.person_id, include_history=False)
+        matches.append(out)
+    return {"matches": matches, "people": people_}
 
 
 async def match_record(values: dict[str, Any], source: dict | None = None) -> Match:

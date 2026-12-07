@@ -131,6 +131,15 @@ async def test_mcp_follow_up_after_an_upload(writer, client_factory):
     assert "history" not in found["person"]
     err, _ = await call(c, key, "find_people", {})
     assert err
+    err, found = await call(c, key, "find_people", {"records": [
+        {"email": "DEE@y.io"}, {"name": "Ed Fox", "Phone": "+1 555 0100"}, {"linkedin": "linkedin.com/in/nobody"}]})
+    assert not err, found
+    assert [m["decision"] for m in found["matches"]] == ["matched", "matched", "new"]
+    assert found["matches"][0]["person_id"] == first["person_id"] and "person" not in found["matches"][0]
+    assert set(found["people"]) == {m["person_id"] for m in found["matches"][:2]}
+    assert found["people"][first["person_id"]]["name"] == "Dee Evans"
+    err, _ = await call(c, key, "find_people", {"records": [{"notes": "no identifier"}]})
+    assert err
     err, person = await call(c, key, "get_person", {"person_id": first["person_id"]})
     assert not err and person["id"] == first["person_id"]
     err, _ = await call(c, key, "get_person", {})

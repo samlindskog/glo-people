@@ -93,6 +93,7 @@ async def prepare(body: dict[str, Any], options: BaseModel) -> list[ItemSpec]:
     for n, rec in enumerate(records, start=1):
         if not isinstance(rec, dict):
             raise TypeError(f"record {n} is not an object")
+    records = [importer.alias_record(rec) for rec in records]   # "phone" → phone_number
     items: list[ItemSpec] = []
     named = [(n, rec) for n, rec in enumerate(records, start=1)
              if isinstance(rec.get("person_id"), str)]

@@ -53,70 +53,46 @@ INSTRUCTIONS = """\
 The GLO people database: people in tiers ('member', 'plus_one', 'plus_two'), each a document of
 properties whose values are never overwritten (every write appends a time-stamped, sourced entry to
 the property's history). You act for a person who is not technical: do the lookups, previews and
-follow-ups yourself and report in plain words.
+follow-ups yourself and report in plain words. Clients show only the start of this text: the
+details live in each tool's description.
 
-Playbook
-- Finding someone: find_people first (an email, phone, LinkedIn or GitHub URL, or a name: exact,
-  canonical, deterministic; it says matched / ambiguous / nobody, and a match carries `person`,
-  the record's current values, so go straight to update_person). search_people is for descriptions
-  ("fintech founders in Lagos"): literal per-property filters (AND; on a keyword such as name,
-  company or location `contains` and `starts_with` ignore case and punctuation) plus semantic
-  similarity over embeddable properties (cosine; default threshold 0.4, 0.35-0.5 is the useful range): long
-  texts (bio, about, company_description, enrichment_passage = the whole provider profile) and
-  short values most people have (role, company, industry, location); fields ["*"] with mode
-  max compares one passage with all of them. `tier` takes one tier or a list, so one call covers
-  members and plus-ones together; a semantic result carries `at_or_above`, how many of the hits
-  reach a few tighter thresholds, so a wide result is narrowed by raising the threshold once rather
-  than by paging. plan_search writes such a request from a question. Call list_properties once to
-  see the properties, their types and canonical values (its counts may be ten minutes old); write
-  values under those keys exactly (phone_number, not phone — an unknown key is refused with the
-  keys it probably meant). get_person reads one record (the history, the boards); pass
-  include_history=false unless you need the entries. get_people reads several records (up to 50
-  ids) in one call: after a search, read the people you want to look at with it, not one by one.
-- Adding information: one record → merge_person (matches a person by identifier or unique name, else
-  creates one; known values are written as entered, long prose and unknown keys go to the storage
-  agent; use dry_run first when unsure); several records → start_assistant("merge", records=[…]).
-  Large CSV files are uploaded on the web page or with the CLI, not through this interface. A free
-  text about a known person → store_about_person.
-- Enriching: one person → enrich_person (LinkedIn profile through the data providers, their site,
-  GitHub, the company; costs credits, capped by options.max_credits, 30 by default). Many people:
-  plan_run("enrich", …) first — it says how many are eligible, how many are skipped as already
-  enriched, the recent cost per person, the estimated credits, tokens and minutes, the balance
-  (get_credits) and a recommended max_credits — tell the person, then start_assistant("enrich",
-  …, options={"max_credits": <cap>}). A run pauses when its spend reaches the cap; resume_run with
-  a higher one. The runner reserves the worst case per item in flight (reserved_per_item, ~16) and
-  only dispatches while spend + reservations fit the cap, so use at least minimum_cap; `reserved`
-  on get_credits and get_run is that worst case, not spend — judge cost by credits_per_done.
-  Options for enrich: max_credits, and refresh when the person wants a recent enrichment redone.
-  Never set providers yourself: the default (FullEnrich, 5 credits a match) is the right one;
-  People Data Labs bills 60 a match and is only for when the person asks for it by name. plan_run,
-  start_assistant and get_run show `cost.providers` with the price of each and `warnings` when a
-  dear one is in; get_credits lists every provider's price. A paused run keeps the options it was
-  started with (params.options on get_run); resume_run(options={…}) changes them.
-- Long runs: do not wait inside the call. Note the run id, poll get_run every few minutes and report
-  progress.percent, items_per_min, eta_min and credits_used; list_runs shows what is active.
-  pause_run / stop_run if the person asks. When it finishes, summarise the items by status.
-- Following up on an upload: the import answers with a run id; start_assistant(key, from_run=<that
-  id>) runs another assistant over exactly the people it created or matched: "normalize" (typed values,
-  record kind, broken names; free), "enrich" (data providers and sites; costs credits — always pass
-  options.max_credits), "update" (the same values or tier on all of them, e.g. options={"tier":
-  "plus_two"}; dry_run first). where=[filters] selects by properties instead; person_ids by id.
-  wait_seconds (at most 50) lets a small run finish inside the call; otherwise follow it with
-  get_run. No call blocks longer than 50 s: merge_person and start_assistant hand back the run
-  (status running, run_id) and get_run finishes the story.
-- Fixing a value: update_person appends the right value (null removes); to restore an earlier value,
-  write it again — the history keeps every version with its source. Which entry is shown follows
-  the trust of its source: a person's own edit (ui, api, mcp — yours) outranks an assistant's
-  finding (agent), which outranks a bulk upload (import); newest wins within a class, and an entry
-  marked `derived` (a fix or completion of the shown value) supersedes it. A write that does not
-  outrank the shown value is recorded and reported as `kept`; get_person marks the shown entry
-  (`shown`, `why`). normalize_person re-parses one record and repairs its identity data.
-- Before any bulk write, dry_run; after one, read the run's items (get_run) and summarise counts.
-- Boards (glojobs.app): a board is one person's private page — reachable only by its UUID link —
-  listing open roles, people, or both, drawn from a shared catalogue. Call boards_guide once
-  before touching them: it explains the catalogue-first order, how every talent entry and board
-  is linked to a glo-people person (person_id, or a record that is matched before anything is
-  created), the URLs (every board and item carries `url`), and what HTML survives.
+One call, not a loop
+- Who is this? find_people (an email, phone, LinkedIn or GitHub URL, or a name): matched /
+  ambiguous / new, and a match carries `person`, the current record — go straight to
+  update_person. Several names or a spreadsheet: find_people(records=[…]), up to 50 in one call.
+- Who here …? ask_people(question) plans the search, runs it and answers with citations. Use
+  search_people yourself for filters you know (tier, enum values, numbers; a semantic passage
+  over bio / enrichment_passage / role / company…, threshold 0.35-0.5, `at_or_above` tells you
+  how far to raise it) and get_people (up to 50 ids) to read the hits. list_properties once per
+  conversation for the keys, types and canonical values.
+- Add or change one person: update_person (values under the catalog's keys: phone_number, not
+  phone; an unknown key is refused with the key meant). A record that may or may not exist:
+  merge_person. A text about someone: store_about_person.
+- Several people: start_assistant("merge", records=[{person_id or name/email, …values}],
+  options={"agent": false, "review": false}, wait_seconds=50) adds or updates them all at once;
+  "update" puts the same values or tier on person_ids / where / from_run; options.dry_run first
+  for anything you are unsure of; the answer lists every item.
+- Enrich (costs credits): one person enrich_person(options.max_credits, 30 by default); many →
+  plan_run("enrich", …) tells the eligible count, the estimated credits and a cap, then
+  start_assistant("enrich", …, options={"max_credits": <cap>}); get_run every few minutes.
+
+Details
+- Values: a write appends; the shown value follows the trust of its source (a person's own edit
+  — ui, api, mcp — outranks an agent's finding, which outranks an upload; newest wins within a
+  class; a `derived` entry supersedes); a write that does not outrank is `kept`; null removes;
+  write an earlier value again to restore it. normalize_person re-parses one record and repairs
+  its identity data. merge_people folds two records that are one person.
+- Runs: no call blocks past 50 s; a run still going comes back `running` with its run_id; get_run
+  shows progress (percent, items_per_min, eta_min, credits_used) and the items; list_runs what
+  is active; pause_run / stop_run on request. A run pauses when its spend reaches the cap;
+  resume_run with a higher one. `reserved` on get_credits and get_run is the worst case per
+  item in flight (~16), not spend; judge cost by credits_per_done. Never set providers yourself
+  (FullEnrich, 5 credits a match, is the default; People Data Labs bills 60 and is only for
+  when asked by name). Large CSV files are uploaded on the web page or with the CLI; an upload's
+  run id feeds start_assistant(key, from_run=<id>) for the follow-up over exactly those people.
+- Boards (glojobs.app): a board is one person's private page, reachable only by its UUID link,
+  listing open roles, people or both from a shared catalogue; call boards_guide once before
+  touching them.
 Pass `agent` when you write on behalf of another automated agent: the entry stays attributed to your
 key (kind "mcp") with that name in its reference."""
 
@@ -224,7 +200,10 @@ async def search_people(
                                         "and name always come, the scores too); default: every "
                                         "current value")] = None,
 ) -> dict:
-    """Tool: search people. Same parameters as the web UI and POST /api/search.
+    """Tool: search people. Same parameters as the web UI and POST /api/search. For a question
+    in words ("who here builds payments infrastructure in Lagos?") ask_people answers it in one
+    call — it plans these parameters, searches and cites the hits — and plan_search writes the
+    parameters for you to run; hand-tune here when the plan needs changing.
 
     Examples:
       filters=[{"field":"name","op":"contains","value":"okafor"},
@@ -330,6 +309,11 @@ async def find_people(
     phone: str | None = None,
     linkedin: Annotated[str | None, Field(description="LinkedIn profile URL, any spelling")] = None,
     github: str | None = None,
+    records: Annotated[list[dict[str, Any]] | None,
+                       Field(max_length=importer.MAX_FIND,
+                             description="Or: several records at once (up to 50), each {name, "
+                                         "email, phone, linkedin, github…}; answers `matches` in "
+                                         "order and `people` by id")] = None,
 ) -> dict:
     """Tool: who a record is. Compares the given identifiers (email, phone, LinkedIn or GitHub URL,
     on canonical forms) and the name against every person and answers like the merge assistant
@@ -337,13 +321,22 @@ async def find_people(
     `person`: the record's current values, as get_person(include_history=false) returns them,
     so no read is needed before an update), `ambiguous` (candidates to choose between) or `new`
     (nobody). Deterministic and exact; use it before search_people when you have a name or an
-    identifier."""
+    identifier. A list of people (a spreadsheet, a message with several names) goes in one call
+    as `records`: one decision each under `matches`, the matched people once under `people`.
+    Two matches that are one person (the same LinkedIn URL or email on two records):
+    merge_people folds them."""
     await _principal(ctx, "people:read")
+    if records:
+        try:
+            return await importer.match_many(records)
+        except (ValueError, TypeError) as e:
+            raise ToolError(str(e)) from e
     values = {k: v for k, v in {"name": name, "email": email, "phone_number": phone,
                                 "linkedin": linkedin, "github": github}.items() if v}
     if not values:
-        raise ToolError("give a name or an identifier (email, phone, linkedin, github); "
-                        "a description of who you are looking for goes to search_people")
+        raise ToolError("give a name or an identifier (email, phone, linkedin, github), or "
+                        "several records; a description of who you are looking for goes to "
+                        "search_people or ask_people")
     return await importer.match_with_person(values)
 
 
@@ -372,9 +365,12 @@ async def create_person(
 async def merge_person(
     ctx: Context,
     record: Annotated[dict[str, Any], Field(description="Property key → value of the incoming "
-                                                        "record; 'name' required for a person "
-                                                        "that may not exist yet; a 'person_id' "
-                                                        "names the person outright")],
+                                                        "record (header spellings such as "
+                                                        "'Phone' or 'LinkedIn URL' are read as "
+                                                        "phone_number, linkedin); 'name' "
+                                                        "required for a person that may not "
+                                                        "exist yet; a 'person_id' names the "
+                                                        "person outright")],
     options: Annotated[MergeOptions | None,
                        Field(description="tier (for a created person), max_new_properties, "
                                          "agent, review, dry_run")] = None,
@@ -387,7 +383,10 @@ async def merge_person(
     agent. Several plausible people: nothing is written and the candidates are returned
     (status 'skipped'). Returns the match, what was written and filed, the review and every
     change; a dry run returns the match and the plan. A merge still going after 50 s comes back
-    with status 'running' and its run_id: get_run shows the rest."""
+    with status 'running' and its run_id: get_run shows the rest. With options.agent=false and
+    review=false a record of known keys is written at once (about a second); the storage agent
+    (long prose, unknown keys) and the review take ten seconds or more. Several records: the
+    same, in one call, with start_assistant("merge", records=[…])."""
     principal = await _principal(ctx, "people:write")
     try:
         return await merge.merge_one(record, options or MergeOptions(), principal,
@@ -466,7 +465,10 @@ async def update_person(
     agent: Annotated[str | None, Field(description="Name of the automated agent making this "
                                                    "change, if any; noted in the entry source")] = None,
 ) -> dict:
-    """Append new values to a person's properties (requires people:write)."""
+    """Tool: append new values to one person's properties (requires people:write). For several
+    people at once — the same or different values each — do not loop: start_assistant("merge",
+    records=[{"person_id": …, "notes": …}, …], options={"agent": false, "review": false},
+    wait_seconds=50) writes them all in one call and answers with every item."""
     principal = await _principal(ctx, "people:write")
     try:
         res = await people_svc.update(principal, id, fields, tier,
@@ -512,10 +514,11 @@ async def ask_people(
                        Field(description="Extra literal filters, ANDed with the plan")] = None,
     options: Annotated[Tuning | None, Field(description="k, mode, threshold")] = None,
 ) -> dict:
-    """Assistant: answer a question about people in text. Plans the search (plan_search), runs
-    it, and answers from the hits with citations. Returns text, citations, the executed search
-    request (re-runnable with search_people) and the hits. For structured results use the tools
-    instead."""
+    """Assistant: answer a question about people in text — the one call for "who here …?",
+    "find me members who …", "which founders …". Plans the search (plan_search), runs it, and
+    answers from the hits with citations. Returns text, citations, the executed search request
+    (re-runnable or adjustable with search_people) and the hits. Takes about ten seconds; one
+    call replaces a run of hand-tuned search_people attempts."""
     principal = await _principal(ctx, "people:read")
     try:
         result = await ask(question, options or Tuning(), principal, tier, filters or [],
@@ -634,7 +637,14 @@ async def start_assistant(
     """Assistant: start a run (requires people:write). Returns the run with its items; follow it
     with get_run, pause_run / resume_run / stop_run control it. A run pauses by itself when it
     reaches its credit cap (resume with a higher max_credits) or when the Firecrawl account is
-    empty."""
+    empty. The bulk forms of the one-record tools:
+      several records to add or update → key "merge", records=[{name/email/person_id, …values}],
+        options={"agent": false, "review": false} for known keys only (fast), wait_seconds=50;
+        options={"dry_run": true} matches and plans without writing;
+      the same values or tier on several people → key "update", person_ids / where / from_run,
+        options={"tier": …} or {"values": {…}};
+      enrich several people → plan_run first, then key "enrich" with options.max_credits.
+    A run of a few records finishes inside wait_seconds; a long one is followed with get_run."""
     from app.routers.assistants import RunRequest, _people_items
     spec = REGISTRY.get(key)
     if spec is None:
