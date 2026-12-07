@@ -183,12 +183,25 @@ def _typed(value: Any, prop: properties.Property, lookup: dict[str, str] | None)
     return parsed.value
 
 
+def _folded_pattern(f: FieldFilter, prop: properties.Property | None) -> str | None:
+    """For `contains` / `starts_with` on a keyword property (name, company, location…): the
+    filter text folded like the stored `norm.v` (lower case, letters and digits, single spaces),
+    so the regex is case-sensitive and runs over the property's index keys instead of every
+    document's text (a case-insensitive regex can use no index). None when the text folds to
+    nothing (punctuation only): the text as entered is matched then."""
+    if prop is None or prop.type != "keyword" or f.op not in ("contains", "starts_with"):
+        return None
+    return re.escape(fields.fold(str(f.value or ""))) or None
+
+
 def filter_to_mongo(f: FieldFilter, prop: properties.Property | None = None,
                     lookup: dict[str, str] | None = None) -> dict:
     """Mongo condition for one filter. Text operators (and `exists`) look at the text as entered
-    (`field.v`); on a normalisable property the other operators compare the normalised value
-    (`field.norm.v`) with the filter value normalised the same way. Without `prop` (a property
-    not in the catalog) every operator works on the text."""
+    (`field.v`), except `contains` / `starts_with` on a keyword property, which match the folded
+    text (`norm.v`: case, punctuation and spacing do not count); on a normalisable property the
+    other operators compare the normalised value (`field.norm.v`) with the filter value
+    normalised the same way. Without `prop` (a property not in the catalog) every operator works
+    on the text."""
     v = f.value
     allowed = prop.filter_ops if prop else TEXT_OPS
     if f.op not in allowed:
@@ -197,6 +210,9 @@ def filter_to_mongo(f: FieldFilter, prop: properties.Property | None = None,
     typed = prop is not None and prop.normalisable and f.op not in _TEXT_ONLY and f.op != "exists"
     text_path = f"{f.field}.v"
     path = f"{f.field}.norm.v" if typed else text_path
+    folded = _folded_pattern(f, prop)
+    if folded is not None:
+        return {f"{f.field}.norm.v": {"$regex": folded if f.op == "contains" else f"^{folded}"}}
     match f.op:
         case "exists":
             present = v is None or bool(v)
@@ -245,7 +261,7 @@ async def mongo_query(req: SearchRequest) -> dict:
     clauses = []
     for f in req.filters:
         if f.field not in cat:
-            raise ValueError(f"unknown property {f.field!r} in filters (see the catalog)")
+            raise ValueError(await properties.unknown_message(f.field, "filters"))
         clauses.append(filter_to_mongo(f, cat[f.field], await _lookup(cat[f.field])))
     tiers = req.tiers()
     if len(tiers) == 1:
@@ -331,12 +347,12 @@ async def validate(req: SearchRequest, cat: dict[str, properties.Property]) -> N
                 continue
             prop = cat.get(key)
             if prop is None:
-                raise ValueError(f"unknown property {key!r} in semantic (see the catalog)")
+                raise ValueError(await properties.unknown_message(key, "semantic"))
             if not prop.embeddable:
                 raise ValueError(f"property {key!r} is {prop.type}, not embeddable; semantic "
                                  "search compares text and list properties")
     if req.sort != "score" and req.sort.field not in cat:
-        raise ValueError(f"unknown property {req.sort.field!r} in sort")
+        raise ValueError(await properties.unknown_message(req.sort.field, "sort"))
 
 
 async def run_search(req: SearchRequest) -> SearchResponse:
@@ -348,8 +364,11 @@ async def run_search(req: SearchRequest) -> SearchResponse:
     if req.semantic is None:
         sort = [("name.v", 1)] if req.sort == "score" else \
             [(sort_path(req.sort.field, cat), 1 if req.sort.dir == "asc" else -1), ("_id", 1)]
-        total = await people.count(query)
         docs = await people.find(query, sort=sort, skip=skip, limit=req.limit)
+        # a short, non-empty page (or an empty first one) is the end of the result: the total is
+        # known without a second pass over the collection
+        ends = len(docs) < req.limit and (docs or skip == 0)
+        total = skip + len(docs) if ends else await people.count(query)
         return SearchResponse(total=total, page=req.page, limit=req.limit,
                               results=[SearchHit(id=str(d["_id"]), tier=d.get("tier", ""),
                                                  person=people.public(d)) for d in docs])

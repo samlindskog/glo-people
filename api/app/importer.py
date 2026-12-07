@@ -363,6 +363,16 @@ def _corroborates(values: dict[str, Any], doc: dict) -> bool:
     return bool(mine_domain and mine_domain == theirs_domain)
 
 
+async def match_with_person(values: dict[str, Any]) -> dict[str, Any]:
+    """The match decision for a lookup (REST `/people/find`, MCP `find_people`), with the matched
+    person's current values under `person`, so the caller reads nothing before writing."""
+    match = await match_record(values)
+    out = match.public()
+    if match.decision == "matched" and match.person_id:
+        out["person"] = await people.get(match.person_id, include_history=False)
+    return out
+
+
 async def match_record(values: dict[str, Any], source: dict | None = None) -> Match:
     """Who an incoming record is, deterministically: a shared identifier (email, phone, LinkedIn,
     GitHub, the file's ID) decides; else a folded name decides when exactly one person has it or

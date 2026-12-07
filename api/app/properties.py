@@ -6,6 +6,7 @@ and canonical enum values come from `app.property_specs` (source code), and a pr
 spec is free text and embeddable. Readers get a 60 s per-process cache; every writer here resets it.
 """
 
+import difflib
 import logging
 import math
 import time
@@ -121,6 +122,26 @@ async def known_keys() -> frozenset[str]:
 
 async def is_known(key: str) -> bool:
     return key in await known_keys()
+
+
+async def suggestions(key: str, k: int = 3) -> list[str]:
+    """Known keys an unknown one probably meant: those it is a word of (phone → phone_number),
+    those it starts with (linkedin_url → linkedin), then the closest spellings (compny →
+    company)."""
+    known = sorted(await known_keys())
+    want = fields.fold(key.replace("_", " "))
+    out = [c for c in known if want and want in fields.fold(c.replace("_", " ")).split()]
+    out += [c for c in known if c not in out and key.startswith(c + "_")]
+    out += [c for c in difflib.get_close_matches(key, known, n=k, cutoff=0.6) if c not in out]
+    return out[:k]
+
+
+async def unknown_message(key: str, where: str = "") -> str:
+    """The error for an unknown property key, with the keys it probably meant."""
+    maybe = await suggestions(key)
+    hint = f"; did you mean {' or '.join(repr(m) for m in maybe)}?" if maybe else ""
+    where = f" in {where}" if where else ""
+    return f"unknown property {key!r}{where}{hint} The catalog is list_properties / GET /api/properties."
 
 
 async def embeddable_keys() -> frozenset[str]:

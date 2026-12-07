@@ -2,7 +2,7 @@ from pymongo import ASCENDING, AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.config import get_settings
-from app.property_specs import CANONICAL, IDENTITY_KEYS, NORMALISABLE, SPECS
+from app.property_specs import NORMALISABLE, SPECS
 
 _client: AsyncMongoClient | None = None
 
@@ -21,11 +21,12 @@ async def ensure_indexes() -> None:
                               partialFilterExpression={"source.source_id": {"$exists": True}})
     await people.create_index([("tier", ASCENDING)])
     await people.create_index([("name.v", ASCENDING)])
-    for key, spec in SPECS.items():        # filters and sorts on typed properties use norm.v
-        if spec.type in NORMALISABLE and spec.type not in CANONICAL:
+    # Every typed property is filtered and sorted on its normalised value (`norm.v`): the typed
+    # values, the canonical keys of the identity lookups, and the folded keywords (name,
+    # company, location…) that `contains` / `starts_with` scan — over index keys, not documents.
+    for key, spec in SPECS.items():
+        if spec.type in NORMALISABLE:
             await people.create_index([(f"{key}.norm.v", ASCENDING)])
-    for key in ("name", *IDENTITY_KEYS):   # identity lookups compare canonical keys
-        await people.create_index([(f"{key}.norm.v", ASCENDING)])
 
 
 async def close() -> None:

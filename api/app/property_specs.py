@@ -20,7 +20,8 @@ EMBEDDABLE: frozenset[str] = frozenset({"text", "list"})
 CANONICAL: frozenset[str] = frozenset({"keyword", "url", "contact"})
 NORMALISABLE: frozenset[str] = frozenset({"number", "boolean", "date", "enum", "enum_list"}) | CANONICAL
 
-# Filter operators by type. Text operators always run on the text as entered (`field.v`); eq/ne/in
+# Filter operators by type. Text operators run on the text as entered (`field.v`), except
+# contains/starts_with on a keyword, which match its folded form (`norm.v`, indexed); eq/ne/in
 # and the range operators run on the normalised value of a normalisable property.
 TEXT_OPS = ("eq", "ne", "contains", "starts_with", "regex", "in", "exists")
 RANGE_OPS = ("gt", "gte", "lt", "lte")

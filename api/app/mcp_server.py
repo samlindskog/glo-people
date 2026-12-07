@@ -57,16 +57,20 @@ follow-ups yourself and report in plain words.
 
 Playbook
 - Finding someone: find_people first (an email, phone, LinkedIn or GitHub URL, or a name: exact,
-  canonical, deterministic; it says matched / ambiguous / nobody). search_people is for descriptions
-  ("fintech founders in Lagos"): literal per-property filters (AND) plus semantic similarity over
-  embeddable properties (cosine; default threshold 0.4, 0.35-0.5 is the useful range): long
+  canonical, deterministic; it says matched / ambiguous / nobody, and a match carries `person`,
+  the record's current values, so go straight to update_person). search_people is for descriptions
+  ("fintech founders in Lagos"): literal per-property filters (AND; on a keyword such as name,
+  company or location `contains` and `starts_with` ignore case and punctuation) plus semantic
+  similarity over embeddable properties (cosine; default threshold 0.4, 0.35-0.5 is the useful range): long
   texts (bio, about, company_description, enrichment_passage = the whole provider profile) and
   short values most people have (role, company, industry, location); fields ["*"] with mode
   max compares one passage with all of them. `tier` takes one tier or a list, so one call covers
   members and plus-ones together; a semantic result carries `at_or_above`, how many of the hits
   reach a few tighter thresholds, so a wide result is narrowed by raising the threshold once rather
   than by paging. plan_search writes such a request from a question. Call list_properties once to
-  see the properties, their types and canonical values. get_person reads one record; pass
+  see the properties, their types and canonical values (its counts may be ten minutes old); write
+  values under those keys exactly (phone_number, not phone — an unknown key is refused with the
+  keys it probably meant). get_person reads one record (the history, the boards); pass
   include_history=false unless you need the entries. get_people reads several records (up to 50
   ids) in one call: after a search, read the people you want to look at with it, not one by one.
 - Adding information: one record → merge_person (matches a person by identifier or unique name, else
@@ -195,8 +199,9 @@ async def list_properties(ctx: Context) -> list[dict]:
     """List every property on people records: key, label, type, canonical values (enum types),
     coverage count, and whether it is embeddable (usable in search_people semantic.fields)."""
     await _principal(ctx, "people:read")
-    # The coverage scan reads every document (5-7 s on prod); the counts may be a minute old.
-    props = await properties.catalog(await people_svc.coverage(max_age_s=store_tool.COVERAGE_MAX_AGE_S))
+    # The coverage scan reads every document (5-9 s on prod): the counts come from the shared
+    # cache, up to ten minutes old, refreshed in the background
+    props = await properties.catalog(await people_svc.coverage(max_age_s=people_svc.COVERAGE_MAX_AGE_S))
     return [p.model_dump(mode="json") for p in props]
 
 
@@ -230,6 +235,9 @@ async def search_people(
       semantic={"query":"head of partnerships at a fintech","fields":["*"],"mode":"max","threshold":0.35}
     Short values (role, company, industry, location) and the whole provider profile
     (enrichment_passage) are embeddable too; "*" compares a passage with every embeddable property.
+    On a keyword property (name, company, location, role, city…) `contains` and `starts_with`
+    ignore case, punctuation and spacing ("o'brien" finds "O Brien"); `regex` runs on the text as
+    entered.
     Each result has id, tier, score (semantic only), field_scores and the person's properties
     (plus `norm`, the normalised values of typed properties). A semantic response also carries
     `at_or_above`: how many of `total` reach each of a few tighter thresholds, so when `total`
@@ -255,15 +263,22 @@ async def search_people(
 
 
 @mcp.tool()
-async def get_person(ctx: Context, id: Annotated[str, Field(description="Person id")],
+async def get_person(ctx: Context,
+                     id: Annotated[str | None, Field(description="Person id")] = None,
                      include_history: Annotated[bool, Field(description="Also return every "
-                                                                        "property's entries")] = True
+                                                                        "property's entries")] = True,
+                     person_id: Annotated[str | None, Field(description="The same as id")] = None,
                      ) -> dict:
     """Fetch one person by id: the shown field values plus, by default, `history`
     ({field: [{v, ts, src, derived?, shown?, why?}], oldest first}; the entry marked `shown` is
     the one the value comes from), and `glojobs`: their boards (`boards`, each with its url) and
-    the talent entry that lists them (`listed_on`, with their page url on every board)."""
+    the talent entry that lists them (`listed_on`, with their page url on every board). After a
+    `matched` find_people the record is already in its `person`: read here only for the history
+    or the boards."""
     await _principal(ctx, "people:read")
+    id = id or person_id
+    if not id:
+        raise ToolError("give the person's id")
     try:
         person = await people_svc.get(id, include_history=include_history)
     except people_svc.PersonError as e:
@@ -318,16 +333,18 @@ async def find_people(
 ) -> dict:
     """Tool: who a record is. Compares the given identifiers (email, phone, LinkedIn or GitHub URL,
     on canonical forms) and the name against every person and answers like the merge assistant
-    would: decision `matched` (person_id, tier: identifier | name | name+context, keys), `ambiguous`
-    (candidates to choose between) or `new` (nobody). Deterministic and exact; use it before
-    search_people when you have a name or an identifier."""
+    would: decision `matched` (person_id, tier: identifier | name | name+context, keys, and
+    `person`: the record's current values, as get_person(include_history=false) returns them,
+    so no read is needed before an update), `ambiguous` (candidates to choose between) or `new`
+    (nobody). Deterministic and exact; use it before search_people when you have a name or an
+    identifier."""
     await _principal(ctx, "people:read")
     values = {k: v for k, v in {"name": name, "email": email, "phone_number": phone,
                                 "linkedin": linkedin, "github": github}.items() if v}
     if not values:
-        raise ToolError("give a name or an identifier (email, phone, linkedin, github)")
-    match = await importer.match_record(values)
-    return match.public()
+        raise ToolError("give a name or an identifier (email, phone, linkedin, github); "
+                        "a description of who you are looking for goes to search_people")
+    return await importer.match_with_person(values)
 
 
 @mcp.tool()

@@ -103,8 +103,10 @@ async def test_rest_find_people(writer):
     body = r.json()
     assert body["decision"] == "matched" and body["tier"] == "identifier" and body["keys"] == ["email"]
     assert body["candidates"][0]["name"] == "Ada Okafor" and body["candidates"][0]["tier"] == "member"
+    assert body["person"]["id"] == body["person_id"] and body["person"]["name"] == "Ada Okafor"
+    assert "history" not in body["person"]
     r = await writer.get("/api/people/find", params={"name": "Nobody"})
-    assert r.json()["decision"] == "new"
+    assert r.json()["decision"] == "new" and "person" not in r.json()
     assert (await writer.get("/api/people/find")).status_code == 422
 
 
@@ -125,7 +127,13 @@ async def test_mcp_follow_up_after_an_upload(writer, client_factory):
 
     err, found = await call(c, key, "find_people", {"email": "dee@y.io"})
     assert not err and found["decision"] == "matched" and found["person_id"] == first["person_id"]
+    assert found["person"]["name"] == "Dee Evans" and "stage" in found["person"]
+    assert "history" not in found["person"]
     err, _ = await call(c, key, "find_people", {})
+    assert err
+    err, person = await call(c, key, "get_person", {"person_id": first["person_id"]})
+    assert not err and person["id"] == first["person_id"]
+    err, _ = await call(c, key, "get_person", {})
     assert err
 
     err, upd = await call(c, key, "start_assistant", {

@@ -67,6 +67,14 @@ async def test_people_writes_accept_known_properties_only(writer):
     r = await writer.post("/api/people", json={"tier": "member",
                                                "fields": {"name": "Zed", "gadget": "lathe"}})
     assert r.status_code == 422 and "unknown property 'gadget'" in r.text
+    r = await writer.post("/api/people", json={"tier": "member",
+                                               "fields": {"name": "Zed", "phone": "+1 555"}})
+    assert r.status_code == 422 and "did you mean 'phone_number'" in r.text
+    assert (await properties.suggestions("linkedin_url"))[0] == "linkedin"
+    assert (await properties.suggestions("compny"))[0] == "company"
+    assert await properties.suggestions("zzzz") == []
+    r = await writer.post("/api/search", json={"filters": [{"field": "phone", "op": "exists"}]})
+    assert r.status_code == 422 and "in filters; did you mean 'phone_number'" in r.text
     r = await writer.post("/api/people", json={"tier": "member", "fields": {"name": "Zed"}})
     assert r.status_code == 201
     pid = r.json()["id"]
@@ -136,7 +144,6 @@ async def test_nearest_property_names():
 async def test_coverage_is_shared_when_a_caller_allows_age(writer, monkeypatch):
     """The storage agent and the planner read the counts dozens of times a minute during a
     run; they take the last scan when it is fresh enough, while the default stays exact."""
-    from app import people
     await import_people(writer, "Name,Bio\nAda Okafor,payments\n", "p.csv", "member")
     assert (await people.coverage())["name"]["count"] == 1
     assert (await people.coverage(max_age_s=60))["name"]["count"] == 1
@@ -155,6 +162,32 @@ async def test_coverage_is_shared_when_a_caller_allows_age(writer, monkeypatch):
     assert (await people.coverage(max_age_s=60))["name"]["count"] == 2 and scans == [1, 1]
 
 
+async def test_stale_coverage_is_answered_at_once_and_refreshed_behind(writer, monkeypatch):
+    """A catalog caller never waits for the scan after the first one: an outdated cache is
+    returned and one background scan replaces it."""
+    import asyncio
+
+    await import_people(writer, "Name,Bio\nAda Okafor,payments\n", "p.csv", "member")
+    assert (await people.coverage(max_age_s=60))["name"]["count"] == 1
+    await import_people(writer, "Name,Bio\nBo Chen,farming\n", "q.csv", "member")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    real = people._coverage
+
+    async def slow():
+        started.set()
+        await release.wait()
+        return await real()
+    monkeypatch.setattr(people, "_coverage", slow)
+    monkeypatch.setattr(people, "_coverage_cache", (people._coverage_cache[0] - 120, people._coverage_cache[1]))
+    assert (await people.coverage(max_age_s=60))["name"]["count"] == 1       # stale, at once
+    await asyncio.wait_for(started.wait(), 1)
+    assert (await people.coverage(max_age_s=60))["name"]["count"] == 1       # one scan in flight
+    release.set()
+    await asyncio.wait_for(people.coverage_settled(), 5)
+    assert (await people.coverage(max_age_s=60))["name"]["count"] == 2
+
+
 async def test_coverage_counts_current_values_only(writer, reader):
     r = await writer.post("/api/people", json={"tier": "member",
                                                "fields": {"name": "Yan", "bio": "long enough bio"}})
@@ -162,6 +195,10 @@ async def test_coverage_counts_current_values_only(writer, reader):
     count = lambda cat, k: next(p["count"] for p in cat if p["key"] == k)
     assert count((await reader.get("/api/properties")).json(), "bio") == 1
     await writer.patch(f"/api/people/{pid}", json={"fields": {"bio": None}})
+    # the write outdated the cached counts: the next read answers them once more and starts
+    # the scan that replaces them
+    assert count((await reader.get("/api/properties")).json(), "bio") == 1
+    await people.coverage_settled()
     assert count((await reader.get("/api/properties")).json(), "bio") == 0
     assert await people.value_counts("name") == [("Yan", 1)]
 

@@ -76,6 +76,54 @@ def test_filter_translation_escapes():
     assert q == {"name.v": {"$regex": r"a\.b\*", "$options": "i"}}
 
 
+async def test_keyword_contains_runs_folded_on_the_indexed_norm(writer, reader):
+    """On a keyword the text operators match the folded `norm.v` with a case-sensitive regex (an
+    index-key scan; a case-insensitive one can use no index), so case, punctuation and spacing
+    do not count; `regex` and the text properties keep the text as entered."""
+    from app import properties
+    name = await properties.get("name")
+    assert filter_to_mongo(FieldFilter(field="name", op="contains", value="O'Brien"), name) == {
+        "name.norm.v": {"$regex": "o\\ brien"}}
+    assert filter_to_mongo(FieldFilter(field="name", op="starts_with", value="  Ad"), name) == {
+        "name.norm.v": {"$regex": "^ad"}}
+    assert filter_to_mongo(FieldFilter(field="name", op="contains", value="***"), name) == {
+        "name.v": {"$regex": r"\*\*\*", "$options": "i"}}       # folds to nothing: the text
+    assert filter_to_mongo(FieldFilter(field="name", op="regex", value="^A"), name) == {
+        "name.v": {"$regex": "^A", "$options": "i"}}
+    bio = await properties.get("bio")
+    assert filter_to_mongo(FieldFilter(field="bio", op="contains", value="Pay"), bio) == {
+        "bio.v": {"$regex": "Pay", "$options": "i"}}
+    await writer.post("/api/people", json={"tier": "member",
+                                           "fields": {"name": "Eve O'Brien-Okafor", "city": "São Paulo"}})
+    s = lambda f: reader.post("/api/search", json={"filters": [f]})
+    assert names(await s({"field": "name", "op": "contains", "value": "o brien okafor"})) == [
+        "Eve O'Brien-Okafor"]
+    assert names(await s({"field": "name", "op": "starts_with", "value": "eve o'"})) == [
+        "Eve O'Brien-Okafor"]
+    assert names(await s({"field": "city", "op": "contains", "value": "PAULO"})) == [
+        "Eve O'Brien-Okafor"]
+
+
+async def test_literal_total_is_counted_only_when_the_page_is_full(reader, monkeypatch):
+    from app import people
+    counts = []
+    real = people.count
+
+    async def counting(query):
+        counts.append(query)
+        return await real(query)
+    monkeypatch.setattr(people, "count", counting)
+    s = lambda body: reader.post("/api/search", json=body)
+    r = await s({"filters": [{"field": "city", "op": "eq", "value": "lagos"}], "limit": 10})
+    assert r.json()["total"] == 2 and counts == []                 # short page: its size
+    r = await s({"filters": [{"field": "city", "op": "eq", "value": "lagos"}], "limit": 2})
+    assert r.json()["total"] == 2 and len(counts) == 1             # full page: counted
+    r = await s({"filters": [{"field": "city", "op": "eq", "value": "lagos"}], "limit": 2, "page": 2})
+    assert r.json()["total"] == 2 and r.json()["results"] == [] and len(counts) == 2   # empty later page: counted
+    r = await s({"limit": 3, "page": 2})
+    assert r.json()["total"] == 4 and names(r) == ["Di"] and len(counts) == 2          # short later page
+
+
 async def test_filters_see_current_values_only(reader, writer):
     pid = (await reader.post("/api/search", json={
         "filters": [{"field": "name", "op": "eq", "value": "Bo"}]})).json()["results"][0]["id"]

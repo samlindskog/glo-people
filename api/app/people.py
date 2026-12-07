@@ -146,17 +146,24 @@ async def find_ids(query: dict, limit: int = 0) -> list[str]:
 
 _coverage_cache: tuple[float, dict[str, dict[str, int]]] | None = None
 _coverage_lock = asyncio.Lock()
+_coverage_refresh: asyncio.Task | None = None
+COVERAGE_MAX_AGE_S = 600.0   # how old the counts a catalog shows may be (list_properties, the
+                             # storage agent's and the planner's prompts, the Properties page)
 
 
 async def coverage(max_age_s: float = 0.0) -> dict[str, dict[str, int]]:
     """Per property: `count` of people whose current value is present (not a tombstone), and how
     many of those are `unmapped` / `non_normalizable` (typed properties). A full scan of the
-    collection, so a caller that only shows the counts (an agent's catalog prompt) passes
-    `max_age_s` and gets the last result when it is that fresh; concurrent callers share one
-    scan. The default is exact."""
+    collection (seconds on prod), so a caller that only shows the counts passes `max_age_s` and
+    gets the last result when it is that fresh; when it is older, or a write happened here since,
+    the last result is still answered at once and one fresh scan runs in the background for the
+    next caller, so only the process's very first call waits for a scan. Concurrent callers share
+    one scan. The default is exact."""
     global _coverage_cache
     loop = asyncio.get_running_loop()
-    if max_age_s > 0 and _coverage_cache and loop.time() - _coverage_cache[0] < max_age_s:
+    if max_age_s > 0 and _coverage_cache:
+        if loop.time() - _coverage_cache[0] >= max_age_s:
+            _refresh_coverage_soon()
         return _coverage_cache[1]
     async with _coverage_lock:
         if max_age_s > 0 and _coverage_cache and loop.time() - _coverage_cache[0] < max_age_s:
@@ -164,6 +171,29 @@ async def coverage(max_age_s: float = 0.0) -> dict[str, dict[str, int]]:
         counts = await _coverage()
         _coverage_cache = (loop.time(), counts)
         return counts
+
+
+async def coverage_settled() -> None:
+    """Wait for a background coverage scan in flight (tests, the CLI before it exits)."""
+    if _coverage_refresh and not _coverage_refresh.done():
+        await _coverage_refresh
+
+
+def _refresh_coverage_soon() -> None:
+    """One background scan at a time; its result replaces the cache."""
+    global _coverage_refresh
+    if _coverage_refresh and not _coverage_refresh.done():
+        return
+
+    async def refresh() -> None:
+        global _coverage_cache
+        async with _coverage_lock:
+            counts = await _coverage()
+            _coverage_cache = (asyncio.get_running_loop().time(), counts)
+
+    _coverage_refresh = asyncio.get_running_loop().create_task(refresh())
+    _coverage_refresh.add_done_callback(
+        lambda t: t.exception() and log.warning("coverage refresh failed: %r", t.exception()))
 
 
 async def _coverage() -> dict[str, dict[str, int]]:
@@ -225,7 +255,7 @@ async def _clean(changes: dict[str, Any]) -> dict[str, Any]:
         if not fields.valid_key(key):
             raise PersonError(f"invalid field key {key!r} (lowercase letters, digits, underscores)")
         if key not in known:
-            raise PersonError(f"unknown property {key!r}; the catalog is at GET /api/properties")
+            raise PersonError(await properties.unknown_message(key))
         out[key] = _check_value(key, value)
     return out
 
@@ -948,9 +978,18 @@ async def delete(principal: Principal, person_id: str) -> bool:
     return True
 
 
+def _coverage_outdated() -> None:
+    """A write happened in this process: the cached counts are served once more, while the next
+    catalog read starts the scan that replaces them."""
+    global _coverage_cache
+    if _coverage_cache:
+        _coverage_cache = (float("-inf"), _coverage_cache[1])
+
+
 async def _after_write(info: WriteInfo) -> None:
     """Report a committed write to the observers: inline when `HOOKS_INLINE`, else queued for the
     process's hook worker, which runs them in order in a copy of the writer's context."""
+    _coverage_outdated()
     if not _hooks:
         return
     if HOOKS_INLINE:
