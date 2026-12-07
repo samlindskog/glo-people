@@ -114,19 +114,42 @@ ops-tunnel-install: ## copy the tunnel script and firewall to glousfr1 and run i
 ops-health:         ## prod's build, uptime, schema and databases, over the ops tunnel
 	curl -s -m 5 http://10.89.0.1:8800/ops/health | python3 -m json.tool
 
-# The dev stack holds the primary copy of the people data (the live imports land there first).
-# prod-push-data replaces prod's `people` and `fields` collections with dev's — after taking a
-# backup of prod into ./backups — and then runs prod-migrate so vectors, lookup keys and shown
-# values follow. Runs, users, keys and the activity log stay prod's own (Postgres is untouched).
+# Backups (deploy/backup.sh, run on glousfr1 as root): both databases — Mongo (people,
+# properties) and Postgres (boards, runs, users, keys, searches, ledgers, vectors) — into
+# /var/backups/glo-people/<stamp>/ with a MANIFEST, `latest` pointing at the newest, the newest
+# 14 kept. prod-backup also copies the new backup into ./backups here. Nothing of this is in the
+# application or the MCP.
 BACKUPS ?= backups
+BACKUP_ROOT ?= /var/backups/glo-people
 
-prod-backup:    ## dump prod's Mongo database (people + properties) into ./backups
-	mkdir -p $(BACKUPS)
-	ssh -t $(PROD_SSH) 'sudo docker exec glo-people-mongo-1 mongodump --quiet -d glo --gzip --archive=/tmp/glo-prod.archive.gz && sudo docker cp glo-people-mongo-1:/tmp/glo-prod.archive.gz /tmp/glo-prod.archive.gz && sudo chown $$(id -un) /tmp/glo-prod.archive.gz'
-	scp -q $(PROD_SSH):/tmp/glo-prod.archive.gz "$(BACKUPS)/prod-glo-$$(date -u +%Y%m%dT%H%M%SZ).archive.gz"
-	ssh $(PROD_SSH) rm -f /tmp/glo-prod.archive.gz
-	@ls -la $(BACKUPS) | tail -1
+prod-backup:    ## back up prod's databases on the server and copy the new backup into ./backups
+	scp -q deploy/backup.sh $(PROD_SSH):/tmp/glo-backup.sh
+	ssh -t $(PROD_SSH) 'sudo BACKUP_ROOT=$(BACKUP_ROOT) bash /tmp/glo-backup.sh backup; rm -f /tmp/glo-backup.sh'
+	$(MAKE) prod-backup-pull
 
+prod-backup-pull:   ## copy the server's latest backup into ./backups (no sudo)
+	@mkdir -p $(BACKUPS)
+	@stamp=$$(ssh $(PROD_SSH) readlink $(BACKUP_ROOT)/latest) && test -n "$$stamp" && \
+	  scp -rq $(PROD_SSH):$(BACKUP_ROOT)/$$stamp $(BACKUPS)/ && echo "copied to $(BACKUPS)/$$stamp:" && ls -la $(BACKUPS)/$$stamp
+
+prod-backups:   ## list the backups kept on the server
+	scp -q deploy/backup.sh $(PROD_SSH):/tmp/glo-backup.sh
+	ssh -t $(PROD_SSH) 'sudo BACKUP_ROOT=$(BACKUP_ROOT) bash /tmp/glo-backup.sh list; rm -f /tmp/glo-backup.sh'
+
+# make prod-restore STAMP=20261207T031500Z   (asks for the stamp to be typed back on the server)
+prod-restore:
+	test -n "$(STAMP)" || { echo "usage: make prod-restore STAMP=<stamp>  (make prod-backups lists them)" >&2; exit 2; }
+	scp -q deploy/backup.sh $(PROD_SSH):/tmp/glo-backup.sh
+	ssh -t $(PROD_SSH) 'sudo BACKUP_ROOT=$(BACKUP_ROOT) bash /tmp/glo-backup.sh restore $(STAMP); rm -f /tmp/glo-backup.sh'
+
+prod-backup-timer:  ## install the nightly backup timer on the server (03:15 UTC)
+	scp -q deploy/backup.sh $(PROD_SSH):/tmp/glo-backup.sh
+	ssh -t $(PROD_SSH) 'sudo BACKUP_ROOT=$(BACKUP_ROOT) bash /tmp/glo-backup.sh install-timer; rm -f /tmp/glo-backup.sh'
+
+# The dev stack holds the primary copy of the people data (the live imports land there first).
+# prod-push-data replaces prod's `people` and `fields` collections with dev's — after a full
+# backup of prod — and then runs prod-migrate so vectors, lookup keys and shown values follow.
+# Runs, users, keys and the activity log stay prod's own (Postgres is untouched).
 prod-push-data: prod-backup   ## replace prod's people and properties with dev's, then prod-migrate
 	$(DEV) exec -T mongo mongodump --quiet -d glo --gzip --archive=/tmp/glo-dev.archive.gz
 	docker cp glo-people-mongo-1:/tmp/glo-dev.archive.gz /tmp/glo-dev.archive.gz
